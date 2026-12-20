@@ -4,9 +4,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { refresh, ids, type McpClient } from "../src/opt/manifest.ts";
-import { compile } from "../src/opt/spec.ts";
+import { compile, compileGeneric } from "../src/opt/spec.ts";
 import { runOptimized } from "../src/opt/run.ts";
 import { compareRuns } from "../src/compare.ts";
+import { startServer } from "../src/server.ts";
+import { getAgentConfig, runAgentTurn } from "../src/agent.ts";
 
 function makePng(width = 348, height = 766): Buffer {
   const buf = Buffer.alloc(32);
@@ -295,6 +297,70 @@ test("compareRuns computes token reduction and 30% target correctly", () => {
     assert.equal(cmp.summary.all_optimized_passed, true);
     assert.equal(cmp.summary.meets_30pct_target, true);
     assert.ok((cmp.summary.total_reduction_pct ?? 0) > 79);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("compileGeneric supports arbitrary frame dimensions and companion server serves health/job", async () => {
+  const ops = compileGeneric(
+    {
+      bg: "#101828",
+      layers: [
+        ["box", "Card", 24, 40, 342, 180, 16, "#1D2939", "#475467", 1],
+        ["text", "Xin chào", 40, 64, 310, 24, "Bold", "#FFFFFF", "LEFT"],
+      ],
+    },
+    { parentId: "0:1", title: "AI / Login", x: 500, y: 100, width: 390, height: 844 },
+  );
+  assert.equal(ops[0].tool, "create_frame");
+  assert.equal(ops[0].params.width, 390);
+  assert.equal(ops[0].params.height, 844);
+  assert.equal(ops[1].params.strokeWeight, 1);
+  assert.equal(ops[2].params.characters, "Xin chào");
+
+  const port = 3956;
+  const server = await startServer(port);
+  try {
+    const health = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
+    assert.equal(health.ok, true);
+    assert.equal(health.busy, false);
+
+    const job = await (await fetch(`http://127.0.0.1:${port}/job`)).json();
+    assert.equal(job.status, "idle");
+
+    const bad = await fetch(`http://127.0.0.1:${port}/generate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "selection", selection: [] }),
+    });
+    assert.equal(bad.status, 400);
+  } finally {
+    server.close();
+  }
+});
+
+test("multi-agent runner supports custom provider and configurable models", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "opt-agent-"));
+  try {
+    const cfg = getAgentConfig();
+    assert.equal(cfg.provider, "codex");
+
+    const res = runAgentTurn({
+      dir: tmp,
+      filePrefix: "1",
+      tag: "spec",
+      prompt: "hello",
+      images: ["/tmp/sample.png"],
+      config: {
+        provider: "custom",
+        model: "any-model",
+        effort: "",
+        customCmd: 'printf \'{"layers":[]}\' > "$AGENT_OUT_FILE"',
+      },
+    });
+    assert.equal(res.text, '{"layers":[]}');
+    assert.ok(fs.existsSync(res.logFile));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

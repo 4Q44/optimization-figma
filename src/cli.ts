@@ -5,7 +5,10 @@ import { inspect } from "./metrics.ts";
 import { resolveCodexBin } from "./codex.ts";
 import { refresh } from "./opt/manifest.ts";
 import { runOptimized } from "./opt/run.ts";
+import { connectAny } from "./opt/mcp.ts";
+import { compileGeneric } from "./opt/spec.ts";
 import { compareRuns } from "./compare.ts";
+import { startServer } from "./server.ts";
 const [cmd, dir = "runs/baseline", flag] = process.argv.slice(2);
 const screens = ["Home", "Settings", "Revisit Reward", "Add to Desktop"];
 if (cmd === "report" || cmd === "replay") {
@@ -129,4 +132,43 @@ if (cmd === "report" || cmd === "replay") {
   const optArg = process.argv[4] || "runs/optimized-1";
   const result = compareRuns(baseArg.split(","), optArg.split(","));
   console.log(JSON.stringify(result, null, 2));
-} else throw Error("Use build, opt-build, inspect, compare, report, or replay.");
+} else if (cmd === "serve") {
+  const port = Number(process.argv[3] || "3056");
+  await startServer(port);
+} else if (cmd === "apply") {
+  const specFile = process.argv[3];
+  if (!specFile) throw Error("Usage: node src/cli.ts apply <spec.json> [--title Name] [--x 0] [--y 0] [--width 348] [--height 766] [--parent 0:1]");
+  const getArg = (name: string, fallback: string) => {
+    const idx = process.argv.indexOf("--" + name);
+    return idx >= 0 && process.argv[idx + 1] ? process.argv[idx + 1] : fallback;
+  };
+  const spec = JSON.parse(fs.readFileSync(specFile, "utf8"));
+  const width = Number(getArg("width", "348"));
+  const height = Number(getArg("height", "766"));
+  const x = Number(getArg("x", "0"));
+  const y = Number(getArg("y", "0"));
+  const title = getArg("title", path.basename(specFile, ".json"));
+  const outDir = path.resolve(getArg("out", "runs/apply-screenshots"));
+  const client = await connectAny();
+  try {
+    const parentId = getArg("parent", client.file.currentPage?.id || "0:1");
+    const ops = compileGeneric(spec, { parentId, title, x, y, width, height });
+    const firstSize = Math.min(ops.length, 3);
+    const ans = await client.call("batch", { ops: ops.slice(0, firstSize) });
+    const frameId: string = ans.results[0].nodeId;
+    for (let offset = firstSize; offset < ops.length; offset += 3) {
+      const chunk = ops.slice(offset, offset + 3).map((op) => ({
+        ...op,
+        params: Object.fromEntries(
+          Object.entries(op.params).map(([k, v]) => [k, v === "$0" ? frameId : v]),
+        ),
+      }));
+      await client.call("batch", { ops: chunk });
+    }
+    fs.mkdirSync(outDir, { recursive: true });
+    const shot = await client.call("save_screenshots", { nodeIds: [frameId], format: "PNG", outDir });
+    console.log(JSON.stringify({ ok: true, frameId, layers: spec.layers.length, png: shot.saved?.[0]?.path }, null, 2));
+  } finally {
+    client.close();
+  }
+} else throw Error("Use build, opt-build, inspect, apply, compare, serve, report, or replay.");

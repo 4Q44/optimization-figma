@@ -1,12 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { connect } from "./mcp.ts";
 import { refresh, cache, save, hash, type McpClient } from "./manifest.ts";
 import { compile, grammar } from "./spec.ts";
-import { inspect } from "../metrics.ts";
-import { resolveCodexBin } from "../codex.ts";
+import { getAgentConfig, runAgentTurn } from "../agent.ts";
 
 export const requiredCopy = [
   ["copper cove", "level 4", "play", "settings", "desktop", "revisit"],
@@ -64,53 +62,15 @@ export function isValidPng(file: string | undefined, width = 348, height = 766):
 }
 
 function defaultModelRunner(dir: string): ModelRunner {
-  const codexBin = resolveCodexBin();
-  return (i, phase, prompt, images) => {
-    const base = path.join(dir, `${i + 1}-${Date.now()}-${phase}`);
-    const fd = fs.openSync(base + ".jsonl", "wx");
-    const err = fs.openSync(base + ".stderr", "wx");
-    try {
-      const args = [
-        "exec",
-        "--no-subagents",
-        "--approve-for-me",
-        "--skip-git-repo-check",
-        "-m",
-        "gpt-6.2-astra",
-        "-c",
-        'model_reasoning_effort="medium"',
-        "-c",
-        "mcp_servers.figwright.enabled=false",
-        "--json",
-      ];
-      for (const img of images) {
-        args.push("-i", img);
-      }
-      args.push("-o", base + ".txt", prompt);
-      const res = spawnSync(codexBin, args, { stdio: ["ignore", fd, err] });
-      const rep = inspect(base + ".jsonl");
-      if (res.status !== 0 || !rep.usage) {
-        const failLine = fs
-          .readFileSync(base + ".jsonl", "utf8")
-          .split("\n")
-          .filter(Boolean)
-          .map((l) => {
-            try {
-              return JSON.parse(l);
-            } catch {
-              return null;
-            }
-          })
-          .find((e) => e?.type === "turn.failed" || e?.type === "error");
-        const reason = failLine?.error?.message || failLine?.message || `exit ${res.status}`;
-        throw Error(`Incomplete model turn ${path.basename(base)}: ${reason}`);
-      }
-      return fs.readFileSync(base + ".txt", "utf8");
-    } finally {
-      fs.closeSync(fd);
-      fs.closeSync(err);
-    }
-  };
+  return (i, phase, prompt, images) =>
+    runAgentTurn({
+      dir,
+      filePrefix: String(i + 1),
+      tag: phase,
+      prompt,
+      images,
+      disableFigwrightMcp: true,
+    }).text;
 }
 
 function verifyNodeMatchesSpec(
@@ -202,12 +162,14 @@ export async function runOptimized(round = 1, opts: RunOptimizedOptions = {}) {
           throw Error(`Run paused on ${s.name}: ${previous.status}; pass --resume to continue`);
         }
 
+        const agentCfg = getAgentConfig();
         const entry = (state.screens[s.name] = previous || {
           key,
           status: "started",
           title,
-          model: "gpt-6.2-astra",
-          effort: "medium",
+          provider: agentCfg.provider,
+          model: agentCfg.model || "default",
+          effort: agentCfg.effort || "default",
           repairs: 0,
         });
         save(stateFile, state);

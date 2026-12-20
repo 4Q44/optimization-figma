@@ -134,3 +134,116 @@ export function compile(
 
   return ops;
 }
+
+export function genericGrammar(width: number, height: number): string {
+  return (
+    `Return ONLY JSON {"bg":"#RRGGBB","layers":[...]} in stacking order for a ${width}x${height} editable Figma frame. ` +
+    'Layer tuples: ' +
+    '["text",label,x,y,width,fontSize,"Regular|Semi Bold|Bold","#RRGGBB","LEFT|CENTER|RIGHT"]; ' +
+    '["box",name,x,y,width,height,radius,"#RRGGBB"] or ["box",name,x,y,width,height,radius,"#RRGGBB","#STROKE",strokeWeight]. ' +
+    "A button is a box followed by a text layer. " +
+    `All coordinates must satisfy 0 <= x, 0 <= y, x+width <= ${width}, y+height <= ${height}. ` +
+    "No markdown fences, no commentary. High contrast, clean spacing, zero overlapping or clipped text."
+  );
+}
+
+export interface GenericCompileOptions {
+  parentId: string;
+  title: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  assetsDir?: string;
+}
+
+export function compileGeneric(spec: any, opts: GenericCompileOptions) {
+  if (!spec || !Array.isArray(spec.layers) || !spec.layers.length || spec.layers.length > 120) {
+    throw Error("Invalid screen spec");
+  }
+  const bg = typeof spec.bg === "string" ? spec.bg : "#FFFFFF";
+  const ops: Array<{ tool: string; params: Record<string, any> }> = [];
+  const add = (tool: string, params: Record<string, any>) => ops.push({ tool, params });
+
+  add("create_frame", {
+    parentId: opts.parentId,
+    name: opts.title,
+    x: opts.x,
+    y: opts.y,
+    width: opts.width,
+    height: opts.height,
+    fills: solid(bg),
+    clipsContent: true,
+  });
+
+  for (const layer of spec.layers) {
+    if (!Array.isArray(layer)) throw Error("Invalid layer");
+    const [kind, name, lx, ly, width, h, a, b, c, d] = layer;
+    if (
+      typeof name !== "string" ||
+      !name ||
+      ![lx, ly, width, h].every(Number.isFinite) ||
+      Math.min(lx, ly) < 0 ||
+      width <= 0 ||
+      h <= 0 ||
+      lx + width > opts.width + 0.5 ||
+      ly + h > opts.height + 0.5
+    ) {
+      throw Error("Invalid bounds: " + JSON.stringify(layer));
+    }
+
+    const common = { parentId: "$0", x: lx, y: ly, width };
+
+    if (
+      kind === "text" &&
+      layer.length === 9 &&
+      ["Regular", "Semi Bold", "Bold"].includes(a) &&
+      ["LEFT", "CENTER", "RIGHT"].includes(c)
+    ) {
+      add("create_text", {
+        ...common,
+        characters: name,
+        fontSize: h,
+        fontName: { family: "Inter", style: a },
+        textAlignHorizontal: c,
+        fills: solid(b),
+      });
+    } else if (
+      kind === "box" &&
+      (layer.length === 8 || layer.length === 9 || layer.length === 10) &&
+      Number.isFinite(a) &&
+      a >= 0
+    ) {
+      const frameParams: Record<string, any> = {
+        ...common,
+        name,
+        height: h,
+        cornerRadius: a,
+        fills: solid(b),
+      };
+      if (layer.length >= 9) {
+        frameParams.strokes = solid(c);
+        frameParams.strokeAlign = "INSIDE";
+        const weight = layer.length === 10 ? d : 1.5;
+        if (!Number.isFinite(weight) || weight <= 0) {
+          throw Error("Invalid stroke weight: " + JSON.stringify(layer));
+        }
+        frameParams.strokeWeight = weight;
+      }
+      add("create_frame", frameParams);
+    } else if (kind === "asset" && layer.length === 6 && /^[a-z0-9-]+$/.test(name)) {
+      const svgPath = path.join(opts.assetsDir ?? "benchmark/assets", name + ".svg");
+      if (!fs.existsSync(svgPath)) throw Error("Unknown asset: " + name);
+      add("import_svg", {
+        ...common,
+        name,
+        height: h,
+        svg: fs.readFileSync(svgPath, "utf8"),
+      });
+    } else {
+      throw Error("Unsupported layer: " + JSON.stringify(layer));
+    }
+  }
+
+  return ops;
+}

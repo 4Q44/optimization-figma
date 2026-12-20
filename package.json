@@ -7,6 +7,7 @@
     "inspect": "node src/cli.ts inspect",
     "opt": "node src/cli.ts opt-build",
     "compare": "node src/cli.ts compare",
+    "serve": "node src/cli.ts serve",
     "report": "node src/cli.ts report",
     "replay": "node src/cli.ts replay",
     "test": "node --test test/*.test.ts",
