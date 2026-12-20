@@ -1,0 +1,12 @@
+figwright/
+node_modules/
+runs/
+outputs/
+benchmark/*.stderr
+benchmark/*.jsonl
+benchmark/reference.jpg
+benchmark/*build.txt
+benchmark/home.txt
+benchmark/settings.txt
+
+benchmark/assets.txt

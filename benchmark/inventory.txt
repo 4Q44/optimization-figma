@@ -1,0 +1,8 @@
+In `test-optimize-figma`, node `1:2` is the **Template** section (1732 × 966 px). It contains four screen references, each stored as a single image-filled rectangle.
+
+| Screen | Node ID | Size (px) | Rebuild description |
+|---|---|---|---|
+| 01 Home | `1:7` | 348 × 766 | Dark navy screen with the “Sink it.” logo above a purple game board. Below it are “Level 4,” a white Play button, and shortcuts for Settings, Desktop, and Revisit. |
+| 02 Settings | `1:8` | 348 × 766 | Dimmed Home screen with a centered Settings heading, three outlined buttons (“Sound on,” “Vibration on,” “Share”), and a white Done button. |
+| 03 Revisit Reward | `1:9` | 348 × 766 | Dimmed Home screen with three numbered steps and two menu illustrations showing how to reopen the game through TikTok Minis. Offers +1 free skip, with “Get started” and “Not now” actions. |
+| 04 Add to Desktop | `1:10` | 348 × 766 | Dimmed Home screen with a plus icon, “Add to Desktop” heading, home-screen instructions, and a +1 free skip reward. Shows the “Claimed today” state above “Not now.” |

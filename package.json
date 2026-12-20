@@ -1,0 +1,15 @@
+{
+  "name": "figwright-baseline",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "baseline": "node src/cli.ts build",
+    "report": "node src/cli.ts report",
+    "replay": "node src/cli.ts replay",
+    "test": "node --test test/*.test.ts",
+    "sheet": "node scripts/sheet.mjs"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

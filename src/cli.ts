@@ -1,0 +1,117 @@
+import fs from "node:fs";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { inspect } from "./metrics.ts";
+const [cmd, dir = "runs/baseline", flag] = process.argv.slice(2);
+const screens = ["Home", "Settings", "Revisit Reward", "Add to Desktop"];
+if (cmd === "report" || cmd === "replay") {
+  const reports = fs
+    .readdirSync(dir)
+    .filter((f) => f.endsWith(".jsonl"))
+    .sort((a, b) => fs.statSync(path.join(dir, a)).mtimeMs - fs.statSync(path.join(dir, b)).mtimeMs)
+    .map((f) => inspect(path.join(dir, f)));
+  if (cmd === "replay") {
+    for (const r of reports) {
+      console.log(r.file, r.denied ? "awaiting_approval" : r.usage ? "complete" : "missing_usage");
+      if (r.denied) break;
+    }
+  } else
+    console.log(
+      JSON.stringify(
+        {
+          reports,
+          total: reports.reduce(
+            (n, r) => n + (r.usage ? r.usage.input_tokens + r.usage.output_tokens : 0),
+            0,
+          ),
+        },
+        null,
+        2,
+      ),
+    );
+} else if (cmd === "build") {
+  fs.mkdirSync(dir, { recursive: true });
+  const lock = path.join(dir, ".lock");
+  fs.closeSync(fs.openSync(lock, "wx"));
+  try {
+    const stateFile = path.join(dir, "state.json"),
+      state = fs.existsSync(stateFile)
+        ? JSON.parse(fs.readFileSync(stateFile, "utf8"))
+        : { screens: {} };
+    const save = () => {
+      fs.writeFileSync(stateFile + ".tmp", JSON.stringify(state, null, 2));
+      fs.renameSync(stateFile + ".tmp", stateFile);
+    };
+    for (const [i, screen] of screens.entries()) {
+      const prev = state.screens[screen];
+      if (prev?.status === "verified") continue;
+      if (prev && flag !== "--resume")
+        throw Error("Run paused: " + prev.status + "; review state before --resume");
+      const prefix = path.resolve(dir, i + 1 + "-" + Date.now()),
+        log = prefix + ".jsonl",
+        result = prefix + ".txt";
+      const prompt = `Build and visually verify ONLY ${screen} in Figma file test-optimize-figma Page 1 via Figwright MCP, as the current executor. This CLI has already selected the benchmark model and reasoning effort. Perform the work yourself now. User authorizes writing four new screens here. Read benchmark/inventory.txt and benchmark/assets/*.svg. Copper Cove original teal/coral/gold. Match content and states in inventory. Use editable layers and original SVG assets. Find or resume frame "Baseline / ${screen}", create at x=${3000 + 420 * i} y=1000 size 348x766; check existing first. First write for Home should be batch creating real Home frame. For overlays duplicate completed Home ${state.screens.Home?.frame ?? ""} as backdrop or reuse its visual layers. Do not edit source or previous screens. Use Figwright tools directly. If approval is blocked stop immediately without another write. Save PNG using save_screenshots to ${path.resolve(dir, "screenshots")}, inspect rendering, fix if necessary. Only on success end with FRAME_ID=<id>.`;
+      const entry = {
+        status: "running",
+        log,
+        started: new Date().toISOString(),
+        model: "gpt-6.2-astra",
+        effort: "medium",
+      };
+      state.screens[screen] = entry;
+      save();
+      const fd = fs.openSync(log, "wx"),
+        err = fs.openSync(prefix + ".stderr", "wx"),
+        start = Date.now();
+      let res;
+      try {
+        res = spawnSync(
+          "codex",
+          [
+            "exec",
+            "--no-subagents",
+            "--approve-for-me",
+            "--skip-git-repo-check",
+            "-m",
+            entry.model,
+            "-c",
+            'model_reasoning_effort="medium"',
+            "--json",
+            "-o",
+            result,
+            prompt,
+          ],
+          { stdio: ["ignore", fd, err] },
+        );
+      } finally {
+        fs.closeSync(fd);
+        fs.closeSync(err);
+      }
+      const report = inspect(log),
+        frame = fs.existsSync(result)
+          ? fs.readFileSync(result, "utf8").match(/FRAME_ID=(\d+:\d+)/)?.[1]
+          : undefined;
+      const png = frame && path.join(dir, "screenshots", frame.replace(":", "-") + ".png");
+      const header = png && fs.existsSync(png) ? fs.readFileSync(png).subarray(0, 24) : null;
+      const validImage =
+        header?.length === 24 &&
+        header.toString("hex", 0, 8) === "89504e470d0a1a0a" &&
+        header.readUInt32BE(16) === 348 &&
+        header.readUInt32BE(20) === 766;
+      const status = report.denied
+        ? "awaiting_approval"
+        : res.status === 0 && report.usage && validImage
+          ? "verified"
+          : "incomplete";
+      Object.assign(entry, { status, frame, png, elapsed_ms: Date.now() - start, ...report });
+      save();
+      console.log(screen, status, frame);
+      if (status !== "verified") {
+        process.exitCode = 1;
+        break;
+      }
+    }
+  } finally {
+    fs.unlinkSync(lock);
+  }
+} else throw Error("Use build, report, or replay followed by a directory.");
