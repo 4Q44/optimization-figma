@@ -2,6 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { inspect } from "./metrics.ts";
+import { resolveCodexBin } from "./codex.ts";
+import { refresh } from "./opt/manifest.ts";
+import { runOptimized } from "./opt/run.ts";
+import { compareRuns } from "./compare.ts";
 const [cmd, dir = "runs/baseline", flag] = process.argv.slice(2);
 const screens = ["Home", "Settings", "Revisit Reward", "Add to Desktop"];
 if (cmd === "report" || cmd === "replay") {
@@ -66,7 +70,7 @@ if (cmd === "report" || cmd === "replay") {
       let res;
       try {
         res = spawnSync(
-          "codex",
+          resolveCodexBin(),
           [
             "exec",
             "--no-subagents",
@@ -114,4 +118,15 @@ if (cmd === "report" || cmd === "replay") {
   } finally {
     fs.unlinkSync(lock);
   }
-} else throw Error("Use build, report, or replay followed by a directory.");
+} else if (cmd === "inspect") {
+  console.log(JSON.stringify(await refresh(), null, 2));
+} else if (cmd === "opt-build") {
+  const round = Number(process.argv[3] || "1");
+  const resume = process.argv.includes("--resume");
+  await runOptimized(round, { resume });
+} else if (cmd === "compare") {
+  const baseArg = process.argv[3] || "runs/baseline";
+  const optArg = process.argv[4] || "runs/optimized-1";
+  const result = compareRuns(baseArg.split(","), optArg.split(","));
+  console.log(JSON.stringify(result, null, 2));
+} else throw Error("Use build, opt-build, inspect, compare, report, or replay.");
