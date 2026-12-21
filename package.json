@@ -9,6 +9,7 @@
     "compare": "node src/cli.ts compare",
     "serve": "node src/cli.ts serve",
     "report": "node src/cli.ts report",
+    "dashboard": "node src/cli.ts dashboard",
     "replay": "node src/cli.ts replay",
     "test": "node --test test/*.test.ts",
     "sheet": "node scripts/sheet.mjs",

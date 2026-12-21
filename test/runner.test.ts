@@ -34,11 +34,13 @@ test("reported cache is included in input and denied writes block dependents and
         });
     assert.equal(run().status, 1);
     const { screens } = JSON.parse(fs.readFileSync(path.join(dir, "state.json"), "utf8"));
-    assert.deepEqual(Object.keys(screens), ["Home"]);
-    assert.equal(screens.Home.status, "awaiting_approval");
+    // Screens are auto-discovered from the connected Figma file, so only the first one is attempted.
+    const [first, ...rest] = Object.keys(screens);
+    assert.equal(rest.length, 0);
+    assert.equal(screens[first].status, "awaiting_approval");
     assert.equal(run().status, 1);
     assert.equal(fs.readdirSync(dir).filter((f) => f.endsWith(".jsonl")).length, 1);
-    assert.deepEqual(inspect(screens.Home.log).usage, {
+    assert.deepEqual(inspect(screens[first].log).usage, {
       input_tokens: 100,
       cached_input_tokens: 70,
       output_tokens: 8,

@@ -5,6 +5,7 @@ import { connect } from "./mcp.ts";
 import { refresh, cache, save, hash, type McpClient } from "./manifest.ts";
 import { compile, grammar } from "./spec.ts";
 import { getAgentConfig, runAgentTurn } from "../agent.ts";
+import { logEvent } from "../tasklog.ts";
 
 export const requiredCopy = [
   ["copper cove", "level 4", "play", "settings", "desktop", "revisit"],
@@ -137,8 +138,34 @@ export async function runOptimized(round = 1, opts: RunOptimizedOptions = {}) {
       return m.call(name, params);
     };
 
+    let manifest: any;
+    let cur: any = null; // screen in progress, logged once when it ends
+    const logScreen = (status: string, error?: string) => {
+      if (!cur) return;
+      const { s, entry } = cur;
+      logEvent("screen", {
+        cmd: "opt-build",
+        round,
+        out: dir,
+        file: manifest?.file,
+        page: manifest?.page,
+        screen: { name: s.name, id: s.id, width: s.width, height: s.height, brief: s.brief },
+        provider: entry.provider,
+        model: entry.model,
+        effort: entry.effort,
+        status,
+        error,
+        elapsed_ms: Date.now() - cur.start,
+        calls: calls - cur.initialCalls,
+        repairs: entry.repairs,
+        qa: entry.qa,
+        frame: entry.frame,
+        png: entry.png,
+      });
+      cur = null;
+    };
     try {
-      const manifest = opts.skipRefresh
+      manifest = opts.skipRefresh
         ? read(path.join(cacheDir, "manifest.json"))
         : await refresh({ client: m, cacheDir, assetsDir, inventoryFile });
 
@@ -173,6 +200,7 @@ export async function runOptimized(round = 1, opts: RunOptimizedOptions = {}) {
           repairs: 0,
         });
         save(stateFile, state);
+        cur = { s, entry, start, initialCalls };
 
         // Read destination before any write to prevent duplicate frames
         const matches = (
@@ -303,6 +331,7 @@ export async function runOptimized(round = 1, opts: RunOptimizedOptions = {}) {
             });
             save(stateFile, state);
             console.log(s.name, frame, entry.status, entry.qa.notes);
+            logScreen("verified");
             break;
           }
 
@@ -316,6 +345,7 @@ export async function runOptimized(round = 1, opts: RunOptimizedOptions = {}) {
             });
             save(stateFile, state);
             console.log(s.name, frame, entry.status, entry.qa?.notes);
+            logScreen("needs_repair", entry.qa?.notes);
             throw Error("Visual review requires correction: " + (entry.qa?.notes ?? "unknown"));
           }
 
@@ -354,6 +384,9 @@ export async function runOptimized(round = 1, opts: RunOptimizedOptions = {}) {
         }
       }
       return state;
+    } catch (e) {
+      logScreen("failed", String(e));
+      throw e;
     } finally {
       if (ownsClient) m.close();
     }

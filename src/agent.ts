@@ -3,6 +3,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { inspect } from "./metrics.ts";
 import { resolveCodexBin } from "./codex.ts";
+import { logEvent } from "./tasklog.ts";
 
 export type AgentProvider = "codex" | "claude" | "gemini" | "custom";
 
@@ -60,6 +61,31 @@ function writeNormalizedLog(
 }
 
 export function runAgentTurn(opts: AgentTurnOptions): AgentTurnResult {
+  const cfg = { ...getAgentConfig(), ...opts.config };
+  const start = Date.now();
+  const base = {
+    cmd: process.env.TASKLOG_CMD,
+    tag: opts.tag,
+    screen: opts.filePrefix,
+    provider: cfg.provider,
+    model: cfg.model,
+    effort: cfg.effort,
+    figwright_mcp: opts.disableFigwrightMcp === false,
+    images: opts.images?.length ?? 0,
+    prompt_chars: opts.prompt.length,
+    prompt: opts.prompt,
+  };
+  try {
+    const r = runAgentTurnInner(opts);
+    logEvent("turn", { ...base, ok: true, elapsed_ms: Date.now() - start, usage: r.usage, output_chars: r.text.length, log: r.logFile });
+    return r;
+  } catch (e) {
+    logEvent("turn", { ...base, ok: false, elapsed_ms: Date.now() - start, error: String(e) });
+    throw e;
+  }
+}
+
+function runAgentTurnInner(opts: AgentTurnOptions): AgentTurnResult {
   const cfg: AgentConfig = { ...getAgentConfig(), ...opts.config };
   const images = opts.images ?? [];
   fs.mkdirSync(opts.dir, { recursive: true });
@@ -78,7 +104,8 @@ export function runAgentTurn(opts: AgentTurnOptions): AgentTurnResult {
     try {
       const args = [
         "exec",
-        "--no-subagents",
+        "--disable",
+        "multi_agent",
         "--approve-for-me",
         "--skip-git-repo-check",
       ];

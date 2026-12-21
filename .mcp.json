@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "figwright": {
+      "type": "stdio",
+      "command": "node",
+      "args": [
+        "/Users/admin/Projects/ai-learning/optimization-figma/figwright/packages/mcp/dist/index.mjs"
+      ],
+      "env": {}
+    }
+  }
+}

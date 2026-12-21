@@ -1,15 +1,29 @@
 import fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
 import { inspect } from "./metrics.ts";
-import { resolveCodexBin } from "./codex.ts";
+import { getAgentConfig, runAgentTurn } from "./agent.ts";
+import { logEvent, writeDashboard } from "./tasklog.ts";
 import { refresh } from "./opt/manifest.ts";
-import { runOptimized } from "./opt/run.ts";
+import { runOptimized, isValidPng } from "./opt/run.ts";
 import { connectAny } from "./opt/mcp.ts";
 import { compileGeneric } from "./opt/spec.ts";
 import { compareRuns } from "./compare.ts";
 import { startServer } from "./server.ts";
 const [cmd, dir = "runs/baseline", flag] = process.argv.slice(2);
+process.env.TASKLOG_CMD = cmd;
+const cmdStart = Date.now();
+if (cmd !== "dashboard" && cmd !== "report")
+  process.on("exit", (code) =>
+    logEvent("command", {
+      cmd,
+      args: process.argv.slice(3),
+      status: code ? "failed" : "ok",
+      exit_code: code,
+      elapsed_ms: Date.now() - cmdStart,
+      provider: getAgentConfig().provider,
+      node: process.version,
+    }),
+  );
 const screens = ["Home", "Settings", "Revisit Reward", "Add to Desktop"];
 if (cmd === "report" || cmd === "replay") {
   const reports = fs
@@ -37,6 +51,12 @@ if (cmd === "report" || cmd === "replay") {
       ),
     );
 } else if (cmd === "build") {
+  // Baseline: the agent (any provider, see AGENT_PROVIDER) rebuilds each discovered screen via Figwright MCP.
+  const arg = (n: string) => {
+    const i = process.argv.indexOf("--" + n);
+    return i >= 0 ? process.argv[i + 1] : undefined;
+  };
+  const manifest = await refresh({ scope: arg("scope"), size: arg("size") });
   fs.mkdirSync(dir, { recursive: true });
   const lock = path.join(dir, ".lock");
   fs.closeSync(fs.openSync(lock, "wx"));
@@ -49,70 +69,73 @@ if (cmd === "report" || cmd === "replay") {
       fs.writeFileSync(stateFile + ".tmp", JSON.stringify(state, null, 2));
       fs.renameSync(stateFile + ".tmp", stateFile);
     };
-    for (const [i, screen] of screens.entries()) {
-      const prev = state.screens[screen];
+    const cfg = getAgentConfig();
+    for (const [i, s] of manifest.screens.entries()) {
+      const prev = state.screens[s.name];
       if (prev?.status === "verified") continue;
       if (prev && flag !== "--resume")
         throw Error("Run paused: " + prev.status + "; review state before --resume");
-      const prefix = path.resolve(dir, i + 1 + "-" + Date.now()),
-        log = prefix + ".jsonl",
-        result = prefix + ".txt";
-      const prompt = `Build and visually verify ONLY ${screen} in Figma file test-optimize-figma Page 1 via Figwright MCP, as the current executor. This CLI has already selected the benchmark model and reasoning effort. Perform the work yourself now. User authorizes writing four new screens here. Read benchmark/inventory.txt and benchmark/assets/*.svg. Copper Cove original teal/coral/gold. Match content and states in inventory. Use editable layers and original SVG assets. Find or resume frame "Baseline / ${screen}", create at x=${3000 + 420 * i} y=1000 size 348x766; check existing first. First write for Home should be batch creating real Home frame. For overlays duplicate completed Home ${state.screens.Home?.frame ?? ""} as backdrop or reuse its visual layers. Do not edit source or previous screens. Use Figwright tools directly. If approval is blocked stop immediately without another write. Save PNG using save_screenshots to ${path.resolve(dir, "screenshots")}, inspect rendering, fix if necessary. Only on success end with FRAME_ID=<id>.`;
-      const entry = {
+      const prompt = `Rebuild ONLY the screen "${s.name}" (node ${s.id}, ${s.width}x${s.height}) of Figma file "${manifest.file}" as editable layers via Figwright MCP, matching the attached reference image${s.brief ? ` (flow: ${s.brief})` : ""}. Perform the work yourself now. Create a new frame named "Baseline / ${s.name}" at x=${5000 + (s.width + 60) * i} y=0 with size ${s.width}x${s.height}; check for an existing one first and resume it instead of duplicating. Do not edit the source node or other screens. Use Figwright tools directly. If approval is blocked stop immediately without another write. Save a PNG with save_screenshots to ${path.resolve(dir, "screenshots")}, inspect rendering, fix if necessary. Only on success end with FRAME_ID=<id>.`;
+      const entry: any = {
         status: "running",
-        log,
         started: new Date().toISOString(),
-        model: "gpt-6.2-astra",
-        effort: "medium",
+        provider: cfg.provider,
+        model: cfg.model || "default",
+        effort: cfg.effort || "default",
       };
-      state.screens[screen] = entry;
+      state.screens[s.name] = entry;
       save();
-      const fd = fs.openSync(log, "wx"),
-        err = fs.openSync(prefix + ".stderr", "wx"),
-        start = Date.now();
-      let res;
+      const start = Date.now();
+      let text = "",
+        log: string | undefined,
+        error: string | undefined;
       try {
-        res = spawnSync(
-          resolveCodexBin(),
-          [
-            "exec",
-            "--no-subagents",
-            "--approve-for-me",
-            "--skip-git-repo-check",
-            "-m",
-            entry.model,
-            "-c",
-            'model_reasoning_effort="medium"',
-            "--json",
-            "-o",
-            result,
-            prompt,
-          ],
-          { stdio: ["ignore", fd, err] },
-        );
-      } finally {
-        fs.closeSync(fd);
-        fs.closeSync(err);
+        const r = runAgentTurn({
+          dir,
+          filePrefix: String(i + 1),
+          tag: "baseline",
+          prompt,
+          images: [s.thumb],
+          disableFigwrightMcp: false,
+        });
+        text = r.text;
+        log = r.logFile;
+      } catch (e) {
+        error = String(e);
+        log = fs.readdirSync(dir).filter((f) => f.startsWith(i + 1 + "-") && f.endsWith(".jsonl")).map((f) => path.join(dir, f)).at(-1);
       }
-      const report = inspect(log),
-        frame = fs.existsSync(result)
-          ? fs.readFileSync(result, "utf8").match(/FRAME_ID=(\d+:\d+)/)?.[1]
-          : undefined;
+      const report = log ? inspect(log) : ({} as any);
+      const frame = text.match(/FRAME_ID=(\d+:\d+)/)?.[1];
       const png = frame && path.join(dir, "screenshots", frame.replace(":", "-") + ".png");
-      const header = png && fs.existsSync(png) ? fs.readFileSync(png).subarray(0, 24) : null;
-      const validImage =
-        header?.length === 24 &&
-        header.toString("hex", 0, 8) === "89504e470d0a1a0a" &&
-        header.readUInt32BE(16) === 348 &&
-        header.readUInt32BE(20) === 766;
+      const validImage = !!png && isValidPng(png, Math.round(s.width), Math.round(s.height));
       const status = report.denied
         ? "awaiting_approval"
-        : res.status === 0 && report.usage && validImage
+        : !error && frame && validImage
           ? "verified"
           : "incomplete";
-      Object.assign(entry, { status, frame, png, elapsed_ms: Date.now() - start, ...report });
+      Object.assign(entry, { status, frame, png, error, log, elapsed_ms: Date.now() - start, ...report });
       save();
-      console.log(screen, status, frame);
+      logEvent("screen", {
+        cmd: "build",
+        out: dir,
+        file: manifest.file,
+        page: manifest.page,
+        scope: arg("scope"),
+        screen: { name: s.name, id: s.id, width: s.width, height: s.height, brief: s.brief },
+        provider: entry.provider,
+        model: entry.model,
+        effort: entry.effort,
+        status,
+        error,
+        elapsed_ms: entry.elapsed_ms,
+        usage: report.usage,
+        calls: report.calls,
+        denied: report.denied,
+        frame,
+        png,
+        log,
+      });
+      console.log(s.name, status, frame);
       if (status !== "verified") {
         process.exitCode = 1;
         break;
@@ -122,7 +145,12 @@ if (cmd === "report" || cmd === "replay") {
     fs.unlinkSync(lock);
   }
 } else if (cmd === "inspect") {
-  console.log(JSON.stringify(await refresh(), null, 2));
+  const arg = (n: string) => {
+    const i = process.argv.indexOf("--" + n);
+    return i >= 0 ? process.argv[i + 1] : undefined;
+  };
+  const m = await refresh({ scope: arg("scope"), size: arg("size") });
+  console.log(JSON.stringify(m.screens.map((s: any) => [s.id, s.name, s.brief]), null, 1));
 } else if (cmd === "opt-build") {
   const round = Number(process.argv[3] || "1");
   const resume = process.argv.includes("--resume");
@@ -171,4 +199,7 @@ if (cmd === "report" || cmd === "replay") {
   } finally {
     client.close();
   }
-} else throw Error("Use build, opt-build, inspect, apply, compare, serve, report, or replay.");
+} else if (cmd === "dashboard") {
+  const days = Number(process.argv[3] || "30");
+  console.log(writeDashboard(undefined, days));
+} else throw Error("Use dashboard, build, opt-build, inspect, apply, compare, serve, report, or replay.");
